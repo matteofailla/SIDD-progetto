@@ -49,7 +49,13 @@ Lo split viene generato utilizzando un seed fisso pari a `42` e gli indici vengo
 
 Il dataset non è incluso nel repository e deve essere scaricato separatamente.
 
-Una volta scaricato, deve essere posizionato all'interno della cartella del progetto utilizzando la seguente struttura:
+Il dataset può essere scaricato dalla pagina di download del progetto SIDD:
+
+[SIDD Dataset - Download Page](http://130.63.97.225/share/download_benchmark.html)
+
+Per questo progetto viene utilizzata la versione **SIDD Small sRGB Only**.
+
+Una volta scaricato, il dataset deve essere posizionato all'interno della cartella del progetto utilizzando la seguente struttura:
 
 ```text
 SIDD-progetto/
@@ -278,6 +284,8 @@ Prima di eseguire gli script, assicurarsi che il dataset sia disponibile nel per
 ```text
 dataset/SIDD_Small_sRGB_Only/Data
 ```
+
+oppure che sia stata configurata la variabile d'ambiente `SIDD_DATASET_PATH`.
 
 ### 1. Controllo del dataset
 
