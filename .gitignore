@@ -179,3 +179,16 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# =========================
+# SIDD PROJECT
+# =========================
+
+# Dataset locale
+Dataset/
+dataset/
+SIDD_Small_sRGB_Only/
+
+# File di sistema
+.DS_Store
+Thumbs.db
