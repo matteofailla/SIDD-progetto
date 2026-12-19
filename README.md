@@ -1,376 +1,276 @@
 # SIDD Image Denoising Project
 
-Progetto di Machine Learning e Deep Learning per la riduzione del rumore presente in immagini reali.
+Progetto universitario di Machine Learning e Deep Learning — Università Kore di Enna.
 
-Il progetto utilizza il dataset **SIDD (Smartphone Image Denoising Dataset)** e implementa una rete neurale convoluzionale residuale per trasformare immagini rumorose (*noisy*) in immagini denoised, utilizzando le corrispondenti immagini *ground truth* come riferimento.
+Il progetto implementa un **Convolutional Denoising Autoencoder (CDAE)** in PyTorch per ridurre il rumore reale delle immagini del dataset SIDD (Smartphone Image Denoising Dataset).
 
-## Obiettivo del progetto
+## Obiettivo
 
-L'obiettivo è sviluppare e valutare un modello di **image denoising** capace di ridurre il rumore presente nelle immagini mantenendo il più possibile i dettagli e la struttura dell'immagine originale.
-
-Il problema viene affrontato in modo supervisionato: per ogni immagine rumorosa viene utilizzata la corrispondente immagine pulita (*ground truth*) come target.
-
-Il modello utilizzato è una **Residual Convolutional Neural Network (CNN)**. Invece di ricostruire completamente l'immagine attraverso una rappresentazione compressa, la rete apprende una correzione da applicare direttamente all'immagine rumorosa:
-
-```text
-output = noisy_image + learned_correction
-```
-
-Questo approccio permette di preservare maggiormente le informazioni spaziali dell'immagine.
+Ricostruire un'immagine pulita a partire da un'immagine rumorosa, preservando per quanto possibile struttura, colori e dettagli. L'addestramento utilizza coppie noisy/ground truth: l'immagine rumorosa costituisce l'input e quella pulita il target di ricostruzione.
 
 ## Dataset
 
-Il progetto utilizza **SIDD Small sRGB**, contenente coppie di immagini:
+Viene utilizzata la versione **SIDD Small sRGB Only**, con 160 coppie di immagini RGB:
 
-- `NOISY_SRGB_010.PNG`: immagine con rumore;
-- `GT_SRGB_010.PNG`: corrispondente immagine Ground Truth.
+- `NOISY_SRGB_010.PNG`: input rumoroso;
+- `GT_SRGB_010.PNG`: ground truth.
 
-Nel progetto vengono utilizzati **160 campioni**.
+Il dataset non è incluso nel repository. È disponibile dalla [pagina di download SIDD](http://130.63.97.225/share/download_benchmark.html) (link originale del progetto).
 
-Le immagini vengono elaborate attraverso patch RGB di dimensione:
-
-```text
-3 x 128 x 128
-```
-
-Durante il training vengono estratte patch casuali nella stessa posizione dall'immagine noisy e dalla relativa ground truth.
-
-Per validation e test viene invece utilizzata una patch centrale, rendendo la valutazione deterministica.
-
-Il dataset viene suddiviso in:
-
-- Training set: 128 campioni (80%)
-- Validation set: 16 campioni (10%)
-- Test set: 16 campioni (10%)
-
-Lo split viene generato utilizzando un seed fisso pari a `42` e gli indici vengono salvati in `outputs/split_indices.pth`.
-
-### Posizionamento del dataset
-
-Il dataset non è incluso nel repository e deve essere scaricato separatamente.
-
-Il dataset può essere scaricato dalla pagina di download del progetto SIDD:
-
-[SIDD Dataset - Download Page](http://130.63.97.225/share/download_benchmark.html)
-
-Per questo progetto viene utilizzata la versione **SIDD Small sRGB Only**.
-
-Una volta scaricato, il dataset deve essere posizionato all'interno della cartella del progetto utilizzando la seguente struttura:
+Estrarre il dataset nella seguente struttura:
 
 ```text
 SIDD-progetto/
 └── dataset/
     └── SIDD_Small_sRGB_Only/
         └── Data/
+            └── <cartella campione>/
+                ├── NOISY_SRGB_010.PNG
+                └── GT_SRGB_010.PNG
 ```
 
-All'interno della cartella `Data` devono essere presenti le cartelle dei singoli campioni SIDD.
+Il percorso predefinito è gestito da `config.py`; può essere sostituito mediante la variabile d'ambiente `SIDD_DATASET_PATH`.
 
-Il percorso del dataset viene gestito automaticamente dal file `config.py`.
+### Suddivisione dei dati
 
-Di default viene utilizzato:
+Lo split viene effettuato in `split_dataset()` in `train.py`, prima dell'estrazione delle patch, raggruppando le immagini per identificativo della scena. Il seed è 42. Le proporzioni 80/10/10 si riferiscono alle scene, non direttamente al numero di immagini.
+
+| Subset | Scene | Coppie | Percentuale immagini |
+|---|---|---:|---:|
+| Training | 001, 002, 003, 005, 006, 007, 009, 010 | 125 | 78.12% |
+| Validation | 004 | 15 | 9.38% |
+| Test | 008 | 20 | 12.50% |
+
+Le scene sono disgiunte, evitando che fotografie della stessa scena compaiano in subset differenti. Gli indici vengono salvati in `outputs/split_indices.pth` e riutilizzati durante la valutazione.
+
+### Preparazione dei dati
+
+Durante ogni epoca vengono estratte 8 patch casuali RGB da 128 × 128 pixel per ciascuna coppia di training, usando le stesse coordinate per input e target. I pixel sono normalizzati nell'intervallo [0, 1]. Le 1000 coppie di patch vengono precaricate in RAM a ogni epoca, riducendo le ripetute decodifiche delle immagini PNG. Il DataLoader mescola le patch e le organizza in batch da 8.
+
+Validation e test utilizzano invece le immagini complete, senza ridimensionamento.
+
+## Architettura del modello
+
+Il modello `DenoisingAutoencoder`, definito in `model_classes/autoencoder.py`, è un autoencoder convoluzionale undercomplete, privo di connessioni residuali tra input e output.
 
 ```text
-dataset/SIDD_Small_sRGB_Only/Data
+Input RGB        3 × 128 × 128
+      ↓ Encoder
+Conv2d + ReLU   32 × 64 × 64
+Conv2d + ReLU   64 × 32 × 32
+Conv2d + ReLU  128 × 16 × 16
+      ↓ Spazio latente
+      ↓ Decoder
+ConvTranspose2d + ReLU  64 × 32 × 32
+ConvTranspose2d + ReLU  32 × 64 × 64
+ConvTranspose2d + Sigmoid 3 × 128 × 128
+      ↓
+Output RGB       3 × 128 × 128
 ```
 
-È inoltre possibile utilizzare il dataset da una posizione differente impostando la variabile d'ambiente:
+Le convoluzioni utilizzano kernel 3 × 3, stride 2 e padding 1; le convoluzioni trasposte utilizzano anche output padding 1. La Sigmoid finale mantiene i valori nell'intervallo [0, 1].
 
-```text
-SIDD_DATASET_PATH
-```
+Il tensore latente contiene 32.768 elementi rispetto ai 49.152 dell'input: una riduzione del 33,33% del numero di elementi. Il modello ha **186.371 parametri addestrabili**.
 
-La cartella `dataset/` è esclusa dal versionamento tramite `.gitignore`, quindi le immagini del dataset non vengono caricate nel repository.
+### Ricostruzione delle immagini complete
 
-## Struttura del progetto
+`reconstruction.py` suddivide l'immagine in patch da 128 × 128 con stride 96 (sovrapposizione di 32 pixel nelle regioni regolari). Le patch vengono elaborate in batch e ricomposte mediando le predizioni nelle zone sovrapposte. Le posizioni ai bordi sono gestite in modo da coprire tutta l'immagine. L'output conserva la risoluzione originale.
 
-```text
-SIDD-progetto/
-│
-├── data_classes/
-│   ├── __init__.py
-│   └── sidd_dataset.py
-│
-├── dataset/
-│   └── SIDD_Small_sRGB_Only/
-│       └── Data/
-│
-├── model_classes/
-│   ├── __init__.py
-│   └── autoencoder.py
-│
-├── outputs/
-│   ├── comparison_examples.png
-│   ├── denoising_autoencoder.pth
-│   ├── loss_history.pth
-│   ├── split_indices.pth
-│   └── training_validation_loss.png
-│
-├── .gitignore
-├── check_dataset.py
-├── config.py
-├── evaluate.py
-├── README.md
-├── requirements.txt
-└── train.py
-```
+## Addestramento
 
-La cartella `dataset/` e l'ambiente virtuale `venv/` sono presenti localmente ma vengono esclusi dal repository attraverso `.gitignore`.
+| Parametro | Valore |
+|---|---|
+| Framework | PyTorch |
+| GPU dell'esperimento | NVIDIA Tesla T4 (Google Colab) |
+| Optimizer | Adam |
+| Learning rate | 0.001 |
+| Batch size | 8 |
+| Patch per immagine per epoca | 8 |
+| Patch per epoca | 1000 |
+| Batch per epoca | 125 |
+| Epoche massime | 50 |
+| Early Stopping patience | 10 |
+| Random seed | 42 |
 
-## Configurazione
-
-Il file `config.py` centralizza i principali percorsi utilizzati dal progetto.
-
-La directory principale viene individuata automaticamente a partire dalla posizione di `config.py`.
-
-Il percorso predefinito del dataset è:
-
-```text
-dataset/SIDD_Small_sRGB_Only/Data
-```
-
-mentre tutti i risultati prodotti dagli script vengono salvati nella cartella:
-
-```text
-outputs/
-```
-
-Questa configurazione evita l'utilizzo di percorsi assoluti specifici del computer e rende il codice più facilmente portabile.
-
-## Modello
-
-Il modello è una rete convoluzionale residuale composta da una sequenza di layer `Conv2d` e funzioni di attivazione `ReLU`.
-
-La rete mantiene la stessa risoluzione spaziale durante tutta l'elaborazione e produce una correzione RGB con le stesse dimensioni dell'immagine di input.
-
-L'output finale viene calcolato come:
-
-```python
-correction = self.features(x)
-output = x + correction
-output = torch.clamp(output, min=0.0, max=1.0)
-```
-
-Il modello apprende quindi una correzione dell'immagine rumorosa invece di ricostruire l'intera immagine da una rappresentazione compressa.
-
-Il `clamp` garantisce che i valori dei pixel rimangano nell'intervallo `[0, 1]`.
-
-## Training
-
-Il modello viene addestrato utilizzando:
-
-- Optimizer: Adam
-- Learning rate: 0.001
-- Batch size: 8
-- Epochs: 5
-- Random seed: 42
-
-La funzione di loss combina **Mean Squared Error (MSE)** e **L1 Loss**:
+La funzione obiettivo è:
 
 ```text
 Loss = 0.5 * MSE + 0.5 * L1
 ```
 
-La MSE penalizza maggiormente gli errori pixel-wise più elevati, mentre la L1 Loss fornisce una misura più robusta dell'errore assoluto.
+La MSE penalizza quadraticamente gli errori, mentre la L1 misura l'errore assoluto medio. Dopo ogni epoca viene calcolata la loss sulle immagini complete del validation set. Il modello con validation loss minima viene salvato separatamente dall'ultimo checkpoint.
 
-Il modello con la validation loss più bassa viene salvato automaticamente in:
+Il checkpoint contiene lo stato del modello, dell'ottimizzatore, lo storico delle loss, lo split, il contatore di early stopping e gli stati dei generatori casuali utilizzati. Se presente, permette di riprendere l'addestramento dall'epoca successiva all'ultima salvata.
 
-```text
-outputs/denoising_autoencoder.pth
-```
+### Risultati dell'addestramento
 
-Lo storico delle loss viene salvato in:
+| Indicatore | Valore |
+|---|---:|
+| Epoche effettive | 34 |
+| Migliore epoca | 24 |
+| Training loss iniziale | 0.057120 |
+| Training loss finale | 0.007444 |
+| Validation loss iniziale | 0.017166 |
+| Validation loss finale | 0.006537 |
+| Migliore validation loss | 0.006083 |
 
-```text
-outputs/loss_history.pth
-```
+L'early stopping è intervenuto all'epoca 34, dopo 10 epoche consecutive senza miglioramento della validation loss. Per il test sono stati utilizzati i pesi dell'epoca 24.
 
-Le curve di training e validation vengono salvate in:
+![Curve di training e validation](outputs/training_validation_loss.png)
 
-```text
-outputs/training_validation_loss.png
-```
+## Valutazione
 
-## Metriche di valutazione
+`evaluate.py` carica i pesi migliori e gli indici del test set salvati durante il training. Le metriche vengono calcolate su tutti i pixel di ciascuna immagine, confrontando sia l'input rumoroso sia l'output ricostruito con la stessa ground truth. I risultati complessivi sono medie per immagine, con uguale peso per ogni fotografia.
 
-Le prestazioni vengono valutate sul test set utilizzando tre metriche:
+- **MSE (Mean Squared Error):** errore quadratico medio; minore è migliore.
+- **PSNR (Peak Signal-to-Noise Ratio):** rapporto espresso in dB, calcolato a partire dalla MSE e dal valore massimo del segnale (1 per immagini normalizzate); maggiore è migliore.
+- **SSIM (Structural Similarity Index):** similarità strutturale, calcolata considerando i canali RGB; valori più vicini a 1 indicano maggiore similarità.
 
-- **MSE (Mean Squared Error)**: misura l'errore quadratico medio tra l'immagine e la Ground Truth. Valori più bassi indicano risultati migliori.
-- **PSNR (Peak Signal-to-Noise Ratio)**: misura la qualità della ricostruzione rispetto alla Ground Truth. Valori più alti indicano risultati migliori.
-- **SSIM (Structural Similarity Index)**: misura la similarità strutturale tra le immagini. Valori più vicini a 1 indicano maggiore similarità.
+### Risultati quantitativi
 
-Le metriche vengono calcolate sia sulle immagini rumorose originali sia sulle immagini prodotte dal modello.
+Risultati sulle 20 immagini complete del test set:
 
-Questo permette di confrontare direttamente la qualità dell'immagine **prima e dopo il denoising**.
+| Metrica | Noisy | Denoised | Variazione |
+|---|---:|---:|---:|
+| MSE | 0.003829 | 0.001289 | −66.34% circa |
+| PSNR | 26.467438 dB | 29.862746 dB | +3.395308 dB |
+| SSIM | 0.567453 | 0.644585 | +0.077132 |
 
-## Risultati
+Il PSNR migliora in 16 immagini su 20 (80%) e diminuisce nelle restanti 4. Le metriche medie indicano un miglioramento complessivo, non uniforme su tutti i campioni.
 
-Risultati medi ottenuti sui **16 campioni del test set**:
+I risultati per ogni fotografia sono disponibili in [`outputs/test_metrics.csv`](outputs/test_metrics.csv).
 
-| Metrica | Immagine Noisy | Immagine Denoised |
-|---------|---------------:|------------------:|
-| MSE | 0.002059 | 0.001196 |
-| PSNR | 29.37 dB | 31.27 dB |
-| SSIM | 0.6646 | 0.7441 |
+### Risultati qualitativi
 
-Il modello produce quindi:
+Lo script seleziona automaticamente il campione con il maggiore incremento del PSNR, quello con incremento più vicino alla media e quello con il minore incremento.
 
-- riduzione dell'MSE di circa il **42%**;
-- incremento del PSNR di circa **1.91 dB**;
-- incremento dell'SSIM di circa **0.0794**.
+| Caso | PSNR noisy | PSNR denoised | Variazione approssimata |
+|---|---:|---:|---:|
+| Migliore | 21.16 dB | 31.02 dB | +9.86 dB |
+| Peggiore | 31.90 dB | 25.30 dB | −6.60 dB |
 
-I risultati mostrano quindi un miglioramento medio delle immagini rispetto all'input rumoroso.
+![Confronto tra immagini noisy, denoised e ground truth](outputs/comparison_examples.png)
 
-Il comportamento non è tuttavia uniforme su tutti i campioni. Per analizzare anche questa variabilità, `evaluate.py` seleziona automaticamente tre esempi sulla base della variazione del PSNR:
+### Limiti e sviluppi futuri
 
-- **miglior caso**: campione con il maggiore incremento di PSNR;
-- **caso medio**: campione con incremento di PSNR più vicino al miglioramento medio;
-- **caso peggiore**: campione con il minore incremento di PSNR.
+L'analisi visiva di una regione ingrandita del caso migliore mostra una riduzione del rumore cromatico accompagnata da una perdita di dettagli fini (oversmoothing). Alcune immagini inizialmente poco rumorose subiscono inoltre un peggioramento del PSNR. La compressione latente e la funzione obiettivo sono possibili fattori, ma non sono stati isolati sperimentalmente.
 
-Nei risultati ottenuti:
+Validation e test contengono una sola scena ciascuno: i risultati non dimostrano una generalizzazione a tutte le tipologie di immagini. Possibili sviluppi futuri comprendono una valutazione su più scene indipendenti, il confronto con filtri tradizionali di denoising e lo studio di architetture e loss orientate alla conservazione dei dettagli. Tali esperimenti non sono inclusi nei risultati riportati.
 
-| Caso | PSNR Noisy | PSNR Denoised | Variazione |
-|------|-----------:|---------------:|-----------:|
-| Migliore | 27.65 dB | 31.30 dB | +3.64 dB |
-| Medio | 32.60 dB | 34.49 dB | +1.89 dB |
-| Peggiore | 35.55 dB | 33.25 dB | -2.29 dB |
-
-Nel caso peggiore il PSNR diminuisce, mostrando che il modello non migliora necessariamente ogni singolo campione, nonostante il miglioramento complessivo ottenuto sul test set.
-
-La visualizzazione dei tre casi viene salvata in:
+## Struttura del repository
 
 ```text
-outputs/comparison_examples.png
+SIDD-progetto/
+├── data_classes/
+│   ├── __init__.py
+│   └── sidd_dataset.py
+├── model_classes/
+│   ├── __init__.py
+│   └── autoencoder.py
+├── outputs/
+│   ├── comparison_examples.png
+│   ├── denoising_autoencoder.pth
+│   ├── loss_history.pth
+│   ├── split_indices.pth
+│   ├── test_metrics.csv
+│   └── training_validation_loss.png
+├── .gitattributes
+├── .gitignore
+├── check_dataset.py
+├── config.py
+├── evaluate.py
+├── reconstruction.py
+├── requirements.txt
+├── train.py
+└── README.md
 ```
 
-## Installazione
+`dataset/`, `venv/`, il checkpoint di ripresa e le tre ricostruzioni a risoluzione originale sono esclusi dal versionamento. Le ricostruzioni possono essere rigenerate tramite `evaluate.py`.
 
-È consigliato utilizzare un ambiente virtuale Python.
+## Installazione ed esecuzione
 
-### 1. Creazione dell'ambiente virtuale
+Clonare il repository:
+
+```bash
+git clone https://github.com/matteofailla/SIDD-progetto.git
+cd SIDD-progetto
+```
+
+Creare un ambiente virtuale:
 
 ```bash
 python -m venv venv
 ```
 
-### 2. Attivazione su Windows
+Attivarlo su Windows PowerShell:
 
-```bash
-venv\Scripts\activate
+```powershell
+.\venv\Scripts\Activate.ps1
 ```
 
-### 3. Installazione delle dipendenze
+Su Linux/macOS:
+
+```bash
+source venv/bin/activate
+```
+
+Installare le dipendenze:
 
 ```bash
 pip install -r requirements.txt
 ```
 
-Le principali librerie utilizzate sono:
-
-- PyTorch
-- torchvision
-- NumPy
-- Pillow
-- Matplotlib
-- scikit-image
-- tqdm
-
-Le versioni utilizzate per il progetto sono specificate nel file `requirements.txt`.
-
-## Esecuzione
-
-Prima di eseguire gli script, assicurarsi che il dataset sia disponibile nel percorso:
-
-```text
-dataset/SIDD_Small_sRGB_Only/Data
-```
-
-oppure che sia stata configurata la variabile d'ambiente `SIDD_DATASET_PATH`.
+Le dipendenze principali sono PyTorch, torchvision, NumPy, Pillow, Matplotlib, scikit-image e tqdm. Per l'addestramento è consigliata una GPU CUDA con una versione compatibile di PyTorch. Gli script selezionano automaticamente CUDA quando disponibile, altrimenti CPU.
 
 ### 1. Controllo del dataset
 
-Eseguire:
+Dopo aver scaricato e posizionato il dataset, eseguire:
 
 ```bash
 python check_dataset.py
 ```
 
-Lo script verifica:
+Verificare il caricamento delle 160 coppie e le dimensioni delle immagini e delle patch.
 
-- il corretto caricamento del dataset;
-- il numero di campioni disponibili;
-- le dimensioni delle patch;
-- la corrispondenza visiva tra una patch noisy e la relativa Ground Truth.
+### 2. Valutazione del modello già addestrato
 
-Con il dataset utilizzato nel progetto l'output atteso comprende:
-
-```text
-Numero totale campioni: 160
-Shape immagine rumorosa: torch.Size([3, 128, 128])
-Shape immagine pulita: torch.Size([3, 128, 128])
-```
-
-### 2. Training
-
-Eseguire:
+Il repository include i pesi migliori e lo split dell'esperimento. Non è necessario ripetere il training per effettuare la valutazione:
 
 ```bash
-python train.py
+python -u evaluate.py
 ```
 
-Durante il training vengono salvati:
+Lo script genera il CSV delle metriche, il confronto visivo e le tre immagini ricostruite a risoluzione originale.
 
-- il modello con la migliore validation loss;
-- gli indici dello split train/validation/test;
-- lo storico delle loss;
-- il grafico delle loss di training e validation.
+### 3. Nuovo addestramento o ripresa
 
-### 3. Valutazione
-
-Eseguire:
+Prima di un nuovo esperimento, conservare una copia della cartella `outputs/`: gli script possono sovrascrivere i risultati pubblicati. Per partire da zero, assicurarsi che `outputs/training_checkpoint.pth` non sia presente (spostarlo in una cartella di backup se necessario).
 
 ```bash
-python evaluate.py
+python -u train.py
 ```
 
-Lo script carica il modello addestrato e utilizza gli stessi indici del test set salvati durante il training.
+Se il checkpoint è presente, lo script riprende automaticamente dall'ultima epoca salvata, rispettando il contatore di early stopping. Al termine, eseguire nuovamente `evaluate.py`.
 
-Vengono quindi calcolate MSE, PSNR e SSIM prima e dopo il denoising e viene generata una visualizzazione contenente il miglior caso, il caso medio e il caso peggiore.
+### Google Colab
+
+L'esperimento è stato condotto su Google Colab con GPU Tesla T4. Per replicarlo, selezionare un runtime GPU, clonare il repository, rendere disponibile il dataset nel percorso previsto e avviare gli script dalla directory del progetto. È consigliato conservare `outputs/` su Google Drive, ad esempio mediante un collegamento simbolico, per mantenere i checkpoint anche dopo la disconnessione del runtime.
 
 ## Riproducibilità
 
-Per rendere lo split dei dati riproducibile viene utilizzato un random seed fisso:
+Lo split è generato con seed 42 e salvato su disco; la valutazione riutilizza gli stessi indici e le immagini complete. Il seed e gli stati casuali salvati favoriscono la riproducibilità, ma non garantiscono risultati identici bit per bit su hardware o versioni software differenti.
 
-```text
-seed = 42
-```
+Versioni delle principali librerie nell'ambiente Colab dell'esperimento: PyTorch 2.14.1+cu130, torchvision 0.29.1+cu130, NumPy 2.4.6, Pillow 13.0.0, Matplotlib 3.10.0, scikit-image 0.25.2, tqdm 4.67.3. Il file `requirements.txt` elenca le dipendenze senza vincolarle a queste versioni.
 
-Gli indici utilizzati per training, validation e test vengono salvati in:
+## Output
 
-```text
-outputs/split_indices.pth
-```
-
-`evaluate.py` carica questi indici invece di generare un nuovo split, garantendo che la valutazione venga effettuata sullo stesso test set utilizzato nell'esperimento.
-
-Le patch utilizzate per validation e test sono inoltre centrali e non casuali, in modo da rendere deterministica la selezione delle regioni valutate.
-
-## Output principali
-
-I principali file prodotti dal progetto sono:
-
-```text
-outputs/denoising_autoencoder.pth
-outputs/split_indices.pth
-outputs/loss_history.pth
-outputs/training_validation_loss.png
-outputs/comparison_examples.png
-```
-
-In particolare:
-
-- `denoising_autoencoder.pth`: pesi del miglior modello;
-- `split_indices.pth`: indici dello split train/validation/test;
-- `loss_history.pth`: storico numerico delle loss;
-- `training_validation_loss.png`: andamento delle loss durante il training;
-- `comparison_examples.png`: confronto visivo tra immagini noisy, denoised e Ground Truth.
+| File | Descrizione |
+|---|---|
+| `denoising_autoencoder.pth` | Pesi del modello migliore |
+| `split_indices.pth` | Indici dei tre subset |
+| `loss_history.pth` | Storico numerico delle loss |
+| `training_validation_loss.png` | Curve di apprendimento |
+| `test_metrics.csv` | Metriche per immagine |
+| `comparison_examples.png` | Confronto qualitativo |
+| `training_checkpoint.pth` | Stato di ripresa, conservato localmente |
+| `denoised_migliore.png`, `denoised_medio.png`, `denoised_peggiore.png` | Ricostruzioni complete, conservate localmente |
