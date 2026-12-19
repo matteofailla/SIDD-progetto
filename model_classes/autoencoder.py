@@ -3,146 +3,59 @@ import torch.nn as nn
 
 
 class DenoisingAutoencoder(nn.Module):
-    """
-    Rete convoluzionale residuale per image denoising.
-
-    Invece di ricostruire completamente l'immagine da zero,
-    la rete impara una correzione da applicare all'immagine rumorosa.
-
-    Output finale:
-        denoised = noisy + correction
-
-    La risoluzione spaziale viene mantenuta costante
-    durante tutta la rete.
-    """
+    """Autoencoder convoluzionale per il denoising di patch RGB 128x128."""
 
     def __init__(self):
-        super(DenoisingAutoencoder, self).__init__()
+        super().__init__()
 
-        # =================================================
-        # FEATURE EXTRACTION
-        # =================================================
+        # ENCODER: riduzione progressiva della risoluzione spaziale.
+        self.encoder = nn.Sequential(
+            nn.Conv2d(3, 32, kernel_size=3, stride=2, padding=1),
+            nn.ReLU(),  # [32, 64, 64]
+            nn.Conv2d(32, 64, kernel_size=3, stride=2, padding=1),
+            nn.ReLU(),  # [64, 32, 32]
+            nn.Conv2d(64, 128, kernel_size=3, stride=2, padding=1),
+            nn.ReLU()   # [128, 16, 16]: bottleneck
+        )
 
-        self.features = nn.Sequential(
-
-            nn.Conv2d(
-                in_channels=3,
-                out_channels=32,
-                kernel_size=3,
-                padding=1
-            ),
-            nn.ReLU(),
-
-            nn.Conv2d(
-                in_channels=32,
-                out_channels=64,
-                kernel_size=3,
-                padding=1
-            ),
-            nn.ReLU(),
-
-            nn.Conv2d(
-                in_channels=64,
-                out_channels=64,
-                kernel_size=3,
-                padding=1
-            ),
-            nn.ReLU(),
-
-            nn.Conv2d(
-                in_channels=64,
-                out_channels=64,
-                kernel_size=3,
-                padding=1
-            ),
-            nn.ReLU(),
-
-            nn.Conv2d(
-                in_channels=64,
-                out_channels=32,
-                kernel_size=3,
-                padding=1
-            ),
-            nn.ReLU(),
-
-            nn.Conv2d(
-                in_channels=32,
-                out_channels=3,
-                kernel_size=3,
-                padding=1
-            )
+        # DECODER: ricostruzione della risoluzione originale.
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose2d(128, 64, kernel_size=3, stride=2,
+                               padding=1, output_padding=1),
+            nn.ReLU(),  # [64, 32, 32]
+            nn.ConvTranspose2d(64, 32, kernel_size=3, stride=2,
+                               padding=1, output_padding=1),
+            nn.ReLU(),  # [32, 64, 64]
+            nn.ConvTranspose2d(32, 3, kernel_size=3, stride=2,
+                               padding=1, output_padding=1),
+            nn.Sigmoid()  # [3, 128, 128], valori tra 0 e 1
         )
 
     def forward(self, x):
-
-        # =================================================
-        # 1. PREDIZIONE DELLA CORREZIONE
-        # =================================================
-
-        correction = self.features(x)
-
-        # =================================================
-        # 2. RESIDUAL CONNECTION
-        # =================================================
-
-        # La rete non ricostruisce tutta l'immagine.
-        # Impara soltanto una correzione da applicare
-        # all'immagine rumorosa originale.
-        output = x + correction
-
-        # =================================================
-        # 3. LIMITAZIONE INTERVALLO PIXEL
-        # =================================================
-
-        # Le immagini convertite con ToTensor()
-        # hanno valori nell'intervallo [0, 1].
-        #
-        # Clamp evita valori negativi
-        # o superiori a 1.
-        output = torch.clamp(
-            output,
-            min=0.0,
-            max=1.0
-        )
-
+        # L'encoder produce la rappresentazione latente z.
+        z = self.encoder(x)
+        # Il decoder ricostruisce l'immagine a partire da z.
+        output = self.decoder(z)
         return output
 
 
-# =========================================================
-# TEST DEL MODELLO
-# =========================================================
-
 if __name__ == "__main__":
-
     model = DenoisingAutoencoder()
+    model.eval()
+    test_input = torch.rand(1, 3, 128, 128)
 
-    test_input = torch.rand(
-        1,
-        3,
-        128,
-        128
-    )
+    with torch.no_grad():
+        latent = model.encoder(test_input)
+        test_output = model(test_input)
 
-    test_output = model(
-        test_input
-    )
+    print("Input shape:", test_input.shape)
+    print("Bottleneck shape:", latent.shape)
+    print("Output shape:", test_output.shape)
+    print("Valore minimo output:", test_output.min().item())
+    print("Valore massimo output:", test_output.max().item())
 
-    print(
-        "Input shape:",
-        test_input.shape
-    )
-
-    print(
-        "Output shape:",
-        test_output.shape
-    )
-
-    print(
-        "Valore minimo output:",
-        test_output.min().item()
-    )
-
-    print(
-        "Valore massimo output:",
-        test_output.max().item()
-    )
+    assert latent.shape == (1, 128, 16, 16)
+    assert test_output.shape == test_input.shape
+    assert torch.isfinite(test_output).all()
+    assert (test_output >= 0).all() and (test_output <= 1).all()
+    print("Test del modello superato.")

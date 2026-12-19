@@ -1,681 +1,93 @@
-import matplotlib.pyplot as plt
+"""Valutazione del CDAE sulle immagini complete del test set."""
+import csv
 import numpy as np
+import matplotlib.pyplot as plt
 import torch
-import torch.nn as nn
-from skimage.metrics import (
-    peak_signal_noise_ratio,
-    structural_similarity
-)
-
+from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 from config import DATASET_ROOT, OUTPUT_DIR
 from data_classes.sidd_dataset import SIDDDataset
 from model_classes.autoencoder import DenoisingAutoencoder
+from reconstruction import reconstruct_image
+from train import PATCH_SIZE, INFERENCE_STRIDE, BATCH_SIZE, DEVICE
 
+MODEL_PATH = OUTPUT_DIR / 'denoising_autoencoder.pth'
+SPLIT_PATH = OUTPUT_DIR / 'split_indices.pth'
 
-# =========================
-# CONFIGURAZIONE
-# =========================
-
-PATCH_SIZE = 128
-
-MODEL_PATH = (
-    OUTPUT_DIR /
-    "denoising_autoencoder.pth"
-)
-
-SPLIT_PATH = (
-    OUTPUT_DIR /
-    "split_indices.pth"
-)
-
-OUTPUT_IMAGE_PATH = (
-    OUTPUT_DIR /
-    "comparison_examples.png"
-)
-
-DEVICE = torch.device(
-    "cuda" if torch.cuda.is_available()
-    else "cpu"
-)
-
-
-# =========================
-# FUNZIONE DI CONVERSIONE
-# =========================
 
 def tensor_to_image(tensor):
-    """
-    Converte un tensore PyTorch
-    con forma [C, H, W]
-    in un array NumPy
-    con forma [H, W, C].
-    """
-
-    tensor = tensor.detach().cpu()
-
-    image = (
-        tensor
-        .permute(1, 2, 0)
-        .numpy()
-    )
-
-    return image
+    return tensor.detach().cpu().permute(1, 2, 0).numpy()
 
 
-# =========================
-# FUNZIONE PER CALCOLARE
-# LE METRICHE DI UN CAMPIONE
-# =========================
-
-def compute_metrics(
-    clean_np,
-    noisy_np,
-    denoised_np,
-    noisy_mse,
-    denoised_mse
-):
-
-    noisy_psnr = peak_signal_noise_ratio(
-        clean_np,
-        noisy_np,
-        data_range=1.0
-    )
-
-    denoised_psnr = peak_signal_noise_ratio(
-        clean_np,
-        denoised_np,
-        data_range=1.0
-    )
-
-    noisy_ssim = structural_similarity(
-        clean_np,
-        noisy_np,
-        channel_axis=2,
-        data_range=1.0
-    )
-
-    denoised_ssim = structural_similarity(
-        clean_np,
-        denoised_np,
-        channel_axis=2,
-        data_range=1.0
-    )
-
-    return {
-        "noisy_mse": noisy_mse,
-        "denoised_mse": denoised_mse,
-        "noisy_psnr": noisy_psnr,
-        "denoised_psnr": denoised_psnr,
-        "noisy_ssim": noisy_ssim,
-        "denoised_ssim": denoised_ssim,
-        "psnr_improvement": (
-            denoised_psnr -
-            noisy_psnr
-        ),
-        "ssim_improvement": (
-            denoised_ssim -
-            noisy_ssim
-        )
-    }
+def compute_metrics(clean, noisy, denoised):
+    """Confronta input e output con lo stesso target pulito, su tutti i pixel."""
+    target = tensor_to_image(clean)
+    metrics = {}
+    for name, image in [('noisy', noisy), ('denoised', denoised)]:
+        prediction = tensor_to_image(image)
+        metrics[f'{name}_mse'] = (image - clean).square().mean().item()
+        metrics[f'{name}_psnr'] = peak_signal_noise_ratio(target, prediction, data_range=1.0)
+        metrics[f'{name}_ssim'] = structural_similarity(target, prediction, data_range=1.0, channel_axis=2)
+    metrics['psnr_improvement'] = metrics['denoised_psnr'] - metrics['noisy_psnr']
+    return metrics
 
 
-# =========================
-# FUNZIONE EVALUATE
-# =========================
-
+@torch.no_grad()
 def evaluate():
-
-    print(
-        "Device utilizzato:",
-        DEVICE
-    )
-
-    # =====================================================
-    # 1. DATASET DI VALUTAZIONE
-    # =====================================================
-
-    dataset = SIDDDataset(
-        DATASET_ROOT,
-        patch_size=PATCH_SIZE,
-        random_crop=False
-    )
-
-    # =====================================================
-    # 2. CONTROLLO FILE
-    # =====================================================
-
-    if not SPLIT_PATH.exists():
-
-        raise FileNotFoundError(
-            "File split_indices.pth "
-            "non trovato. "
-            "Esegui prima train.py."
-        )
-
-    if not MODEL_PATH.exists():
-
-        raise FileNotFoundError(
-            "Modello non trovato. "
-            "Esegui prima train.py."
-        )
-
-    # =====================================================
-    # 3. CARICAMENTO DELLO SPLIT
-    # =====================================================
-
-    split_indices = torch.load(
-        SPLIT_PATH,
-        map_location="cpu"
-    )
-
-    test_indices = (
-        split_indices["test"]
-    )
-
-    print(
-        "Campioni test:",
-        len(test_indices)
-    )
-
-    # =====================================================
-    # 4. CARICAMENTO DEL MODELLO
-    # =====================================================
-
-    model = (
-        DenoisingAutoencoder()
-        .to(DEVICE)
-    )
-
-    model.load_state_dict(
-        torch.load(
-            MODEL_PATH,
-            map_location=DEVICE
-        )
-    )
-
+    # Recupera esattamente lo split salvato durante il training.
+    split = torch.load(SPLIT_PATH, map_location='cpu', weights_only=True)
+    base = SIDDDataset(DATASET_ROOT, full_image=True)
+    groups = [split[k] for k in ('train', 'validation', 'test')]
+    a, b, c = map(set, groups)
+    if (any(len(g) != len(set(g)) for g in groups) or a & b or a & c or b & c
+            or a | b | c != set(range(len(base))) or not c):
+        raise ValueError('Split incompatibile con il dataset.')
+    dataset = SIDDDataset(DATASET_ROOT, full_image=True, sample_indices=split['test'])
+    model = DenoisingAutoencoder().to(DEVICE)
+    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True))
     model.eval()
-
-    criterion = nn.MSELoss()
-
-    # =====================================================
-    # 5. LISTE PER LE METRICHE
-    # =====================================================
-
-    noisy_mse_values = []
-    noisy_psnr_values = []
-    noisy_ssim_values = []
-
-    denoised_mse_values = []
-    denoised_psnr_values = []
-    denoised_ssim_values = []
-
-    # In questa lista salviamo
-    # i risultati di ogni singolo campione.
-    sample_results = []
-
-    # =====================================================
-    # 6. VALUTAZIONE SU TUTTO IL TEST SET
-    # =====================================================
-
-    with torch.no_grad():
-
-        for index in test_indices:
-
-            # -------------------------
-            # CARICAMENTO CAMPIONE
-            # -------------------------
-
-            noisy_img, clean_img = dataset[
-                index
-            ]
-
-            noisy_input = (
-                noisy_img
-                .unsqueeze(0)
-                .to(DEVICE)
-            )
-
-            clean_input = (
-                clean_img
-                .unsqueeze(0)
-                .to(DEVICE)
-            )
-
-            # -------------------------
-            # DENOISING
-            # -------------------------
-
-            denoised_input = model(
-                noisy_input
-            )
-
-            # -------------------------
-            # MSE
-            # -------------------------
-
-            noisy_mse = criterion(
-                noisy_input,
-                clean_input
-            ).item()
-
-            denoised_mse = criterion(
-                denoised_input,
-                clean_input
-            ).item()
-
-            # -------------------------
-            # RIMOZIONE DIMENSIONE BATCH
-            # -------------------------
-
-            denoised_img = (
-                denoised_input
-                .squeeze(0)
-            )
-
-            # -------------------------
-            # CONVERSIONE NUMPY
-            # -------------------------
-
-            noisy_np = tensor_to_image(
-                noisy_img
-            )
-
-            denoised_np = tensor_to_image(
-                denoised_img
-            )
-
-            clean_np = tensor_to_image(
-                clean_img
-            )
-
-            # -------------------------
-            # METRICHE
-            # -------------------------
-
-            metrics = compute_metrics(
-                clean_np,
-                noisy_np,
-                denoised_np,
-                noisy_mse,
-                denoised_mse
-            )
-
-            # -------------------------
-            # SALVATAGGIO METRICHE GLOBALI
-            # -------------------------
-
-            noisy_mse_values.append(
-                metrics["noisy_mse"]
-            )
-
-            noisy_psnr_values.append(
-                metrics["noisy_psnr"]
-            )
-
-            noisy_ssim_values.append(
-                metrics["noisy_ssim"]
-            )
-
-            denoised_mse_values.append(
-                metrics["denoised_mse"]
-            )
-
-            denoised_psnr_values.append(
-                metrics["denoised_psnr"]
-            )
-
-            denoised_ssim_values.append(
-                metrics["denoised_ssim"]
-            )
-
-            # -------------------------
-            # SALVATAGGIO RISULTATO CAMPIONE
-            # -------------------------
-
-            sample_results.append(
-                {
-                    "dataset_index": index,
-                    "noisy": noisy_np,
-                    "denoised": denoised_np,
-                    "clean": clean_np,
-                    **metrics
-                }
-            )
-
-    # =====================================================
-    # 7. MEDIA DELLE METRICHE
-    # =====================================================
-
-    avg_noisy_mse = np.mean(
-        noisy_mse_values
-    )
-
-    avg_noisy_psnr = np.mean(
-        noisy_psnr_values
-    )
-
-    avg_noisy_ssim = np.mean(
-        noisy_ssim_values
-    )
-
-    avg_denoised_mse = np.mean(
-        denoised_mse_values
-    )
-
-    avg_denoised_psnr = np.mean(
-        denoised_psnr_values
-    )
-
-    avg_denoised_ssim = np.mean(
-        denoised_ssim_values
-    )
-
-    # =====================================================
-    # 8. MIGLIORAMENTI MEDI
-    # =====================================================
-
-    mse_improvement = (
-        avg_noisy_mse -
-        avg_denoised_mse
-    )
-
-    psnr_improvement = (
-        avg_denoised_psnr -
-        avg_noisy_psnr
-    )
-
-    ssim_improvement = (
-        avg_denoised_ssim -
-        avg_noisy_ssim
-    )
-
-    # =====================================================
-    # 9. STAMPA RISULTATI GLOBALI
-    # =====================================================
-
-    print(
-        "\n=============================="
-    )
-
-    print(
-        "RISULTATI TEST SET"
-    )
-
-    print(
-        "=============================="
-    )
-
-    print(
-        "\nPRIMA DEL DENOISING"
-    )
-
-    print(
-        f"MSE medio:  "
-        f"{avg_noisy_mse:.6f}"
-    )
-
-    print(
-        f"PSNR medio: "
-        f"{avg_noisy_psnr:.2f} dB"
-    )
-
-    print(
-        f"SSIM medio: "
-        f"{avg_noisy_ssim:.4f}"
-    )
-
-    print(
-        "\nDOPO IL DENOISING"
-    )
-
-    print(
-        f"MSE medio:  "
-        f"{avg_denoised_mse:.6f}"
-    )
-
-    print(
-        f"PSNR medio: "
-        f"{avg_denoised_psnr:.2f} dB"
-    )
-
-    print(
-        f"SSIM medio: "
-        f"{avg_denoised_ssim:.4f}"
-    )
-
-    print(
-        "\nMIGLIORAMENTO"
-    )
-
-    print(
-        f"Riduzione MSE: "
-        f"{mse_improvement:.6f}"
-    )
-
-    print(
-        f"Aumento PSNR: "
-        f"{psnr_improvement:.2f} dB"
-    )
-
-    print(
-        f"Aumento SSIM: "
-        f"{ssim_improvement:.4f}"
-    )
-
-    # =====================================================
-    # 10. SELEZIONE DEI TRE CASI
-    # =====================================================
-
-    # Miglior caso:
-    # massimo incremento di PSNR.
-    best_sample = max(
-        sample_results,
-        key=lambda x:
-        x["psnr_improvement"]
-    )
-
-    # Peggior caso:
-    # minimo incremento di PSNR.
-    worst_sample = min(
-        sample_results,
-        key=lambda x:
-        x["psnr_improvement"]
-    )
-
-    # Caso medio:
-    # campione il cui miglioramento
-    # è più vicino al miglioramento medio.
-    average_sample = min(
-        sample_results,
-        key=lambda x:
-        abs(
-            x["psnr_improvement"]
-            -
-            psnr_improvement
-        )
-    )
-
-    # =====================================================
-    # 11. STAMPA DEI TRE CASI
-    # =====================================================
-
-    selected_samples = [
-        (
-            "Miglior caso",
-            best_sample
-        ),
-        (
-            "Caso medio",
-            average_sample
-        ),
-        (
-            "Caso peggiore",
-            worst_sample
-        )
-    ]
-
-    print(
-        "\n=============================="
-    )
-
-    print(
-        "ESEMPI SELEZIONATI"
-    )
-
-    print(
-        "=============================="
-    )
-
-    for name, sample in selected_samples:
-
-        print(
-            f"\n{name}"
-        )
-
-        print(
-            "Indice dataset:",
-            sample["dataset_index"]
-        )
-
-        print(
-            f"PSNR: "
-            f"{sample['noisy_psnr']:.2f} "
-            f"-> "
-            f"{sample['denoised_psnr']:.2f} dB"
-        )
-
-        print(
-            f"Miglioramento PSNR: "
-            f"{sample['psnr_improvement']:+.2f} dB"
-        )
-
-        print(
-            f"SSIM: "
-            f"{sample['noisy_ssim']:.4f} "
-            f"-> "
-            f"{sample['denoised_ssim']:.4f}"
-        )
-
-        print(
-            f"Miglioramento SSIM: "
-            f"{sample['ssim_improvement']:+.4f}"
-        )
-
-    # =====================================================
-    # 12. VISUALIZZAZIONE
-    # =====================================================
-
-    fig, axes = plt.subplots(
-        3,
-        3,
-        figsize=(14, 13)
-    )
-
-    plt.subplots_adjust(
-        top=0.88,
-        hspace=0.65,
-        wspace=0.25
-    )
-
-    for row, (
-        case_name,
-        sample
-    ) in enumerate(
-        selected_samples
-    ):
-
-        # -------------------------
-        # NOISY
-        # -------------------------
-
-        axes[row, 0].imshow(
-            sample["noisy"]
-        )
-
-        axes[row, 0].set_title(
-            f"{case_name} - Noisy\n"
-            f"PSNR: "
-            f"{sample['noisy_psnr']:.2f} dB\n"
-            f"SSIM: "
-            f"{sample['noisy_ssim']:.4f}"
-        )
-
-        # -------------------------
-        # DENOISED
-        # -------------------------
-
-        axes[row, 1].imshow(
-            sample["denoised"]
-        )
-
-        axes[row, 1].set_title(
-            f"Denoised\n"
-            f"PSNR: "
-            f"{sample['denoised_psnr']:.2f} dB\n"
-            f"SSIM: "
-            f"{sample['denoised_ssim']:.4f}"
-        )
-
-        # -------------------------
-        # CLEAN
-        # -------------------------
-
-        axes[row, 2].imshow(
-            sample["clean"]
-        )
-
-        axes[row, 2].set_title(
-            "Clean / Ground Truth"
-        )
-
-        # Rimuoviamo gli assi
-        for column in range(3):
-
-            axes[row, column].axis(
-                "off"
-            )
-
-    # =====================================================
-    # 13. TITOLO GENERALE
-    # =====================================================
-
-    plt.suptitle(
-        (
-            "Denoising sul test set\n"
-            f"PSNR medio: "
-            f"{avg_noisy_psnr:.2f} → "
-            f"{avg_denoised_psnr:.2f} dB   |   "
-            f"SSIM medio: "
-            f"{avg_noisy_ssim:.4f} → "
-            f"{avg_denoised_ssim:.4f}"
-        ),
-        fontsize=16,
-        y=0.97
-    )
-
-    plt.tight_layout(
-        rect=[0, 0, 1, 0.92],
-        h_pad=3.0,
-        w_pad=2.0
-    )
-
-    # =====================================================
-    # 14. SALVATAGGIO IMMAGINE
-    # =====================================================
-
-    plt.savefig(
-        OUTPUT_IMAGE_PATH,
-        dpi=300,
-        bbox_inches="tight"
-    )
-
-    plt.show()
-
-    print(
-        "\nImmagine confronto salvata in:",
-        OUTPUT_IMAGE_PATH
-    )
-
-
-if __name__ == "__main__":
+    print(f'Device: {DEVICE} | Immagini test: {len(dataset)}')
+    rows = []
+    for i in range(len(dataset)):
+        noisy, clean = dataset[i]
+        denoised = reconstruct_image(model, noisy, DEVICE, PATCH_SIZE, INFERENCE_STRIDE, BATCH_SIZE)
+        metrics = compute_metrics(clean, noisy, denoised)
+        rows.append({'index': split['test'][i], 'sample': dataset.samples[i][0].parent.name, **metrics})
+        print(f"{i+1}/{len(dataset)}: PSNR {metrics['noisy_psnr']:.2f} -> {metrics['denoised_psnr']:.2f} dB")
+        del noisy, clean, denoised
+
+    # Media per immagine: ogni fotografia ha lo stesso peso.
+    for metric in ('mse', 'psnr', 'ssim'):
+        before = np.mean([r[f'noisy_{metric}'] for r in rows])
+        after = np.mean([r[f'denoised_{metric}'] for r in rows])
+        print(f'{metric.upper()}: {before:.6f} -> {after:.6f}')
+    with (OUTPUT_DIR / 'test_metrics.csv').open('w', newline='', encoding='utf-8') as file:
+        writer = csv.DictWriter(file, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    # Seleziona gli esempi in base alla variazione del PSNR.
+    gains = np.array([r['psnr_improvement'] for r in rows])
+    # Gestisce anche PSNR infinito nel caso di ricostruzione perfetta.
+    finite = np.flatnonzero(np.isfinite(gains))
+    average = int(finite[np.argmin(abs(gains[finite] - gains[finite].mean()))]) if len(finite) else 0
+    selected = [('Migliore', int(np.nanargmax(gains)) if not np.isnan(gains).all() else 0),
+                ('Medio', average), ('Peggiore', int(np.nanargmin(gains)) if not np.isnan(gains).all() else 0)]
+    fig, axes = plt.subplots(3, 3, figsize=(15, 11))
+    # Ricalcola solo gli esempi selezionati per non conservare tutto il test in RAM.
+    for row, (label, i) in enumerate(selected):
+        noisy, clean = dataset[i]
+        denoised = reconstruct_image(model, noisy, DEVICE, PATCH_SIZE, INFERENCE_STRIDE, BATCH_SIZE)
+        for col, (title, image) in enumerate([('Noisy', noisy), ('Denoised', denoised), ('Ground Truth', clean)]):
+            axes[row, col].imshow(tensor_to_image(image))
+            axes[row, col].set_title(f'{label} - {title}')
+            axes[row, col].axis('off')
+        # Salva anche il risultato completo, senza ridimensionamento.
+        plt.imsave(OUTPUT_DIR / f'denoised_{label.lower()}.png', tensor_to_image(denoised).clip(0, 1))
+        del noisy, clean, denoised
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / 'comparison_examples.png', dpi=150)
+    plt.close(fig)
+
+
+if __name__ == '__main__':
     evaluate()
