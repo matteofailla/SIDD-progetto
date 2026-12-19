@@ -192,3 +192,11 @@ SIDD_Small_sRGB_Only/
 # File di sistema
 .DS_Store
 Thumbs.db
+
+# Risultati completi conservati localmente
+/outputs/denoised_migliore.png
+/outputs/denoised_medio.png
+/outputs/denoised_peggiore.png
+
+# Checkpoint per la ripresa dell'addestramento
+/outputs/training_checkpoint.pth
