@@ -1,3 +1,4 @@
+import os
 import random
 import matplotlib.pyplot as plt
 import torch
@@ -28,6 +29,7 @@ MODEL_PATH = OUTPUT_DIR / 'denoising_autoencoder.pth'
 SPLIT_PATH = OUTPUT_DIR / 'split_indices.pth'
 LOSS_HISTORY_PATH = OUTPUT_DIR / 'loss_history.pth'
 LOSS_PLOT_PATH = OUTPUT_DIR / 'training_validation_loss.png'
+CHECKPOINT_PATH = OUTPUT_DIR / 'training_checkpoint.pth'
 DEVICE = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
 
@@ -75,6 +77,37 @@ def split_dataset(samples):
               f'({100 * len(split[name]) / len(samples):.2f}%)')
     return split
 
+def save_checkpoint(state):
+    """Salva il checkpoint tramite un file temporaneo."""
+    temp_path = CHECKPOINT_PATH.with_suffix('.tmp')
+
+    torch.save(state, temp_path)
+    os.replace(temp_path, CHECKPOINT_PATH)
+
+
+def load_checkpoint(model, optimizer):
+    """Ripristina lo stato dell'ultimo addestramento salvato."""
+    if not CHECKPOINT_PATH.exists():
+        return None
+
+    checkpoint = torch.load(
+        CHECKPOINT_PATH,
+        map_location='cpu',
+        weights_only=True
+    )
+
+    model.load_state_dict(checkpoint['model_state_dict'])
+    optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+
+    random.setstate(checkpoint['python_random_state'])
+    torch.set_rng_state(checkpoint['torch_random_state'])
+
+    if DEVICE.type == 'cuda' and checkpoint['cuda_random_state'] is not None:
+        torch.cuda.set_rng_state_all(checkpoint['cuda_random_state'])
+
+    print(f"Checkpoint caricato: epoca {checkpoint['epoch']}")
+
+    return checkpoint
 
 def train():
     # Seed per crop casuali, inizializzazione e shuffle.
@@ -94,6 +127,7 @@ def train():
     split = split_dataset(base.samples)
     torch.save(split, SPLIT_PATH)
     train_dataset = SIDDDataset(DATASET_ROOT, patch_size=PATCH_SIZE,
+                                random_crop=True,
                                 patches_per_image=PATCHES_PER_IMAGE,
                                 sample_indices=split['train'])
     val_dataset = SIDDDataset(DATASET_ROOT, full_image=True,
@@ -112,8 +146,30 @@ def train():
     best_epoch = 0
     epochs_without_improvement = 0
     train_history, val_history = [], []
+    start_epoch = 1
 
-    for epoch in range(1, EPOCHS + 1):
+    # Ripristino dell'addestramento, se esiste un checkpoint
+    checkpoint = load_checkpoint(model, optimizer)
+
+    if checkpoint is not None:
+        if checkpoint['split'] != split:
+            raise RuntimeError('Lo split non coincide con quello del checkpoint.')
+
+        start_epoch = checkpoint['epoch'] + 1
+        best_val_loss = checkpoint['best_val_loss']
+        best_epoch = checkpoint['best_epoch']
+        epochs_without_improvement = checkpoint['epochs_without_improvement']
+        train_history = checkpoint['train_history']
+        val_history = checkpoint['val_history']
+
+        print(f'Ripresa del training dall\'epoca {start_epoch}')
+    else:
+        print('Nuovo addestramento: partenza dall\'epoca 1.')
+
+    for epoch in range(start_epoch, EPOCHS + 1):
+        if epochs_without_improvement >= PATIENCE:
+            print('Early stopping già raggiunto.')
+            break
         model.train()
         train_loss = 0.0
         for noisy, clean in tqdm(train_loader, desc=f'Epoch {epoch}/{EPOCHS}'):
@@ -152,8 +208,33 @@ def train():
             epochs_without_improvement += 1
 
         # Salvataggio dello storico a ogni epoca.
-        torch.save({'train_loss': train_history, 'validation_loss': val_history,
-                    'best_epoch': best_epoch}, LOSS_HISTORY_PATH)
+        torch.save({
+            'train_loss': train_history,
+            'validation_loss': val_history,
+            'best_epoch': best_epoch
+        }, LOSS_HISTORY_PATH)
+
+        # Salvataggio del checkpoint per riprendere il training.
+        save_checkpoint({
+            'epoch': epoch,
+            'model_state_dict': model.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'best_val_loss': best_val_loss,
+            'best_epoch': best_epoch,
+            'epochs_without_improvement': epochs_without_improvement,
+            'train_history': train_history,
+            'val_history': val_history,
+            'split': split,
+            'python_random_state': random.getstate(),
+            'torch_random_state': torch.get_rng_state(),
+            'cuda_random_state': (
+                torch.cuda.get_rng_state_all()
+                if DEVICE.type == 'cuda' else None
+            )
+        })
+
+        print(f'Checkpoint salvato: epoca {epoch}')
+
         if epochs_without_improvement >= PATIENCE:
             print('Early stopping: nessun miglioramento della validation loss.')
             break
