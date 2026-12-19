@@ -194,6 +194,7 @@ SIDD-progetto/
 ├── evaluate.py
 ├── reconstruction.py
 ├── requirements.txt
+├── test.py
 ├── train.py
 └── README.md
 ```
@@ -250,9 +251,9 @@ Verificare il caricamento delle 160 coppie e le dimensioni delle immagini e dell
 Il repository include i pesi migliori e lo split dell'esperimento. Non è necessario ripetere il training per effettuare la valutazione:
 
 ```bash
-python -u evaluate.py
+python -u test.py
 ```
-
+Il file test.py costituisce il punto di ingresso per la valutazione, in conformità al template universitario, e richiama la funzione evaluate() definita in evaluate.py, che può essere eseguito anche direttamente.
 Lo script genera il CSV delle metriche, il confronto visivo e le tre immagini ricostruite a risoluzione originale.
 
 ### 3. Nuovo addestramento o ripresa
