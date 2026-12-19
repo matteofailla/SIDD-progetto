@@ -15,7 +15,20 @@ Viene utilizzata la versione **SIDD Small sRGB Only**, con 160 coppie di immagin
 - `NOISY_SRGB_010.PNG`: input rumoroso;
 - `GT_SRGB_010.PNG`: ground truth.
 
-Il dataset non è incluso nel repository. È disponibile dalla [pagina di download SIDD](http://130.63.97.225/share/download_benchmark.html) (link originale del progetto).
+Il dataset non è incluso nel repository.
+
+### Download del dataset
+
+- [Sito ufficiale del dataset SIDD](https://abdokamel.github.io/sidd/)
+- [Download alternativo — SIDD_Small_sRGB_Only.zip (6,2 GB)](https://drive.google.com/file/d/16d9dUdWpsEilmpBjfmH6rBg3IvSo-aSB/view?usp=sharing)
+
+Il collegamento alternativo rende disponibile lo stesso archivio utilizzato nell'esperimento, senza necessità di autenticazione. Il download originale dal sito ufficiale non risultava funzionante al momento della verifica del 19 dicembre 2026.
+
+Google Drive potrebbe segnalare che il file è troppo grande per la scansione antivirus. Per avviare il download, selezionare «Scarica comunque».
+
+**Riferimento bibliografico:** Abdelrahman Abdelhamed, Stephen Lin, Michael S. Brown, *A High-Quality Denoising Dataset for Smartphone Cameras*, IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), 2018.
+
+Il dataset è attribuito ai rispettivi autori. Per le condizioni di utilizzo e redistribuzione, consultare la licenza riportata sul sito ufficiale e conservare gli avvisi di copyright e il testo della licenza originale.
 
 Estrarre il dataset nella seguente struttura:
 
@@ -254,7 +267,7 @@ Se il checkpoint è presente, lo script riprende automaticamente dall'ultima epo
 
 ### Google Colab
 
-L'esperimento è stato condotto su Google Colab con GPU Tesla T4. Per replicarlo, selezionare un runtime GPU, clonare il repository, rendere disponibile il dataset nel percorso previsto e avviare gli script dalla directory del progetto. È consigliato conservare `outputs/` su Google Drive, ad esempio mediante un collegamento simbolico, per mantenere i checkpoint anche dopo la disconnessione del runtime.
+L'esperimento è stato condotto su Google Colab con GPU Tesla T4. Per replicarlo, selezionare un runtime GPU, clonare il repository, rendere disponibile il dataset nel percorso previsto e avviare gli script dalla directory del progetto. È consigliato conservare `outputs/` su Google Drive, ad esempio mediante un collegamento simbolico, per mantenere i checkpoint anche dopo la disconnessione del runtime. Poiché il repository contiene già una cartella `outputs/`, prima di creare il collegamento simbolico occorre conservarne una copia e spostarla, evitando di sovrascrivere eventuali risultati già presenti su Drive.
 
 ## Riproducibilità
 
