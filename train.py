@@ -136,7 +136,7 @@ def train():
         print(f'{name}: {len(indices)} immagini')
     print(f'Patch di training per epoca: {len(train_dataset)}')
     # Il test non viene usato nel training. Validation: una foto alla volta.
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=0)
     val_loader = DataLoader(val_dataset, batch_size=1, shuffle=False)
     model = DenoisingAutoencoder().to(DEVICE)
     mse_loss = nn.MSELoss()
@@ -170,6 +170,8 @@ def train():
         if epochs_without_improvement >= PATIENCE:
             print('Early stopping già raggiunto.')
             break
+        # Genera nuove patch casuali, caricando ogni coppia una sola volta.
+        train_dataset.prepare_epoch()
         model.train()
         train_loss = 0.0
         for noisy, clean in tqdm(train_loader, desc=f'Epoch {epoch}/{EPOCHS}'):
@@ -182,6 +184,7 @@ def train():
             # Media pesata per numero di campioni, anche con batch finale ridotto.
             train_loss += loss.item() * noisy.size(0)
         avg_train_loss = train_loss / len(train_dataset)
+        train_dataset.clear_cache()
 
         model.eval()
         val_loss = 0.0
